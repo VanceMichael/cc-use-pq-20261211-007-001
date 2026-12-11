@@ -3,7 +3,7 @@ import {encodeFixture} from '../wire/fixture.js';
 import {pathToFileURL} from 'node:url';
 import {IntakeService} from './service.js';
 import {encode, type Examination} from '../wire/examination.js';
-import {readDesk, readReceiptFile, receiveExport} from './files.js';
+import {inspectVolume, pendingVolumes, readDesk, readReceiptFile, receiveExport} from './files.js';
 import {type Receipt} from './receipts.js';
 
 const EXAMPLE_LOT = 'LOT-2026-01';
@@ -33,8 +33,12 @@ export async function demonstration() {
           verification: service.verify(receipt)};
 }
 
+const USAGE = 'usage: demo | fixture JSONL EXPORT BATCH | inspect LEDGER ACTION | '
+  + 'ingest LEDGER EXPORT [DECLARATION [VOLUME]] | pending LEDGER [BATCH] | list LEDGER | '
+  + 'volume LEDGER BATCH [NUMBER] | status/receipt/evidence/coordinates LEDGER LOT | verify LEDGER JSON';
+
 export async function run(argv: readonly string[]): Promise<unknown> {
-  const [action, ledger, identifier, declaration] = argv;
+  const [action, ledger, identifier, declaration, volume] = argv;
   if (action === 'demo' && argv.length === 1) return demonstration();
   if (action === 'fixture' && ledger && identifier && declaration && argv.length === 4) {
     const {buffer, declaration: header} = encodeFixture(await readFile(ledger,'utf8'), declaration);
@@ -44,8 +48,38 @@ export async function run(argv: readonly string[]): Promise<unknown> {
   if (action === 'inspect' && ledger && argv.length <= 5) {
     return (await readDesk(ledger)).inspect(argv.slice(2));
   }
-  if (!ledger || argv.length > (action === 'ingest' || action === 'handoff' ? 4 : 3)) throw new Error('usage: demo | fixture JSONL EXPORT BATCH | inspect LEDGER ACTION | ingest LEDGER EXPORT [DECLARATION] | list LEDGER | status/receipt/evidence LEDGER LOT | verify LEDGER JSON');
-  if (action === 'ingest' && identifier) return receiveExport(ledger, identifier, declaration);
+  if (action === 'volume' && ledger && identifier && argv.length >= 3 && argv.length <= 4) {
+    const number = declaration === undefined
+      ? undefined
+      : /^\d+$/.test(declaration) && Number(declaration) ? Number(declaration) : undefined;
+    if (declaration !== undefined && number === undefined) throw new Error('volume number must be a positive integer');
+    return inspectVolume(ledger, identifier, number);
+  }
+  if (action === 'pending' && ledger && argv.length <= 3) {
+    const batches = await pendingVolumes(ledger);
+    return identifier === undefined ? {volumes: batches}
+      : {volumes: batches.filter(volume => volume.batch === identifier)};
+  }
+  const limit = action === 'ingest' ? 5 : action === 'handoff' ? 4 : 3;
+  if (!ledger || argv.length > limit) throw new Error(USAGE);
+  if (action === 'ingest' && identifier) {
+    // Accept either `DECLARATION VOLUME` or `VOLUME DECLARATION`; a bare
+    // integer can only be a volume number.
+    let declarationPath = declaration;
+    let volumeWord = volume;
+    if (declarationPath !== undefined && /^\d+$/.test(declarationPath) && volumeWord !== undefined) {
+      [declarationPath, volumeWord] = [volumeWord, declarationPath];
+    }
+    if (declarationPath === undefined && volumeWord !== undefined) {
+      throw new Error('a volume number requires a declaration');
+    }
+    let requested: number | undefined;
+    if (volumeWord !== undefined) {
+      if (!/^\d+$/.test(volumeWord) || !Number(volumeWord)) throw new Error('volume number must be a positive integer');
+      requested = Number(volumeWord);
+    }
+    return receiveExport(ledger, identifier, declarationPath as string, requested);
+  }
   const service = await readDesk(ledger);
   if (action === 'handoff' && identifier) {
     return service.handoff(await readReceiptFile(identifier), declaration ? await readReceiptFile(declaration) : undefined);
@@ -56,6 +90,7 @@ export async function run(argv: readonly string[]): Promise<unknown> {
     case 'status': return service.status(identifier);
     case 'receipt': return service.receipt(identifier);
     case 'evidence': return service.evidence(identifier);
+    case 'coordinates': return service.coordinates(identifier);
     case 'verify': {
       const raw = await readReceiptFile(identifier);
       if (!raw || typeof raw !== 'object') return {state: 'invalid'};

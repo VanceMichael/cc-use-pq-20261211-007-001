@@ -50,8 +50,19 @@ export type LotDecision = {accepted: true; lot: Lot} | {accepted: false; code: R
 
 const MAX_ROUNDS = 4;
 
+/**
+ * Refusals repeat for every wrong frame in a long export.  Keeping one shared
+ * string per code lets a full ledger hold thousands of outcomes without
+ * duplicating an identical explanation each time.
+ */
+const refusals: Partial<Record<Rejection, string>> = {};
+function refusalText(code: Rejection, message: string): string {
+  if (code === 'missing-values') return message;
+  return refusals[code] ??= message;
+}
+
 function refuse(code: Rejection, message: string): LotDecision {
-  return {accepted: false, code, message};
+  return {accepted: false, code, message: refusalText(code, message)};
 }
 
 export function activeRound(lot: Lot): Round {

@@ -1,5 +1,5 @@
-import {FormatError, Reader, Writer, identifier, note, sha256, uint} from './bytes.js';
-import {type Envelope, frameBytes} from './frame.js';
+import {FormatError, Reader, Writer, identifier, note, uint} from './bytes.js';
+import {type Envelope, frameBytes, frameDigest} from './frame.js';
 
 export const CROPS = ['wheat', 'rice', 'maize'] as const;
 export type Crop = typeof CROPS[number];
@@ -66,7 +66,7 @@ export function decode(frame: Envelope): InstrumentRecord {
       throw new FormatError('event-type', 'unknown examination operation');
   }
   input.end();
-  return {meter: frame.meter, serial: frame.serial, event, digest: sha256(frameBytes(frame))};
+  return {meter: frame.meter, serial: frame.serial, event, digest: frameDigest(frame)};
 }
 
 export function encode(event: Examination, meter: number, serial: number): Buffer {

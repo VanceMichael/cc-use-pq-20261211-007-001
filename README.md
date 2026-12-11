@@ -9,9 +9,13 @@
 编译后入口为 `node dist/src/desk/cli.js`。运行命令支持：
 
 - `fixture JSONL EXPORT BATCH` 从仪器事件逐行生成本地合成字节文件，标准输出是其交接声明。JSONL 中每行需含 meter、serial、lot、action，以及对应动作的字段。
-- `ingest LEDGER EXPORT [DECLARATION]` 收验输出中的序号、结果和报错位置。带声明时完整比对原始长度和 SHA-256，并隔离未声明仪器。文件不完整时整次不入账。
+- `ingest LEDGER EXPORT [DECLARATION [VOLUME]]` 收验输出中的序号、结果和报错位置。带声明时完整比对原始长度和 SHA-256，并隔离未声明仪器。文件不完整时整次不入账。
+  声明描述分卷导出时（`volumes`、`volumeCount` 或单卷 `volume`），每次只提交一卷：先暂存已校验的卷，收齐后才作为一次完整导出入账，返回中 `report` 为 `null`，`volume.missing` 列出仍缺的卷号。
 - `list LEDGER` 列出样本和总数。用 `status LEDGER LOT`、`evidence LEDGER LOT`、`inspect LEDGER history LOT` 分别查当前状态、原始收验结论、历次检测和复验理由。
 - `inspect LEDGER serial METER SERIAL` 查已收仪器记录，`inspect LEDGER compare LOT LOT` 比对两份样本，`inspect LEDGER boundary LOT MARGIN` 提取离政策边线以内指定范围的测项。
+- `pending LEDGER [BATCH]` 列出仍在等卷、卷号冲突或整份摘要不符的批次。
+- `volume LEDGER BATCH [NUMBER]` 确认某卷是否已收到及其摘要；批次已入账时按账本中的卷凭证回答，可用于判断再次提交的同一卷是否相同。
+- `inspect LEDGER coordinates LOT` 按已核对的卷坐标逐段列出样本的原始帧；`inspect LEDGER source METER SERIAL` 查某一帧出现在哪些批次与卷中。
 - `receipt LEDGER LOT` 导出当前合格凭证。用 `verify LEDGER RECEIPT` 查是否仍有效、已撤回、未入账或内容有变。凭证摘要用于完整性检查，不能替代数字签名。
 
 ## 仪器帧与收验规则
@@ -23,5 +27,11 @@
 相同仪器与序号重复出现时，完全相同的字节按第一次决定回报；内容不同时保留已有决定并报告冲突。传输损坏在字节层报错，无法形成有效检测记录。账本保存通过内容解码的决定及证据摘要，校验后重放可恢复状态。收验过程使用单写入排它锁和同目录原子替换。异常断电遗留的锁须由操作者确认其他进程退出后处理。
 
 含交接声明的收验输出另列缺失与意外的开样、仪器号、序号间断和重复。间断仅指本文件观察到的首尾序号之间，不能证明仪器永久丢失了记录。工具适用于本地离线操作。
+
+## 分卷导出
+
+机打申报单给出整份长度、摘要和分卷号，一条测值可能跨卷，同一卷也可能晚到或被重复带来。收验台按卷号而不是到达次序重组字节；每卷单独校验长度与摘要后才暂存，收齐后再对重组结果整份校验一次。缺卷时可以登记并说明还缺哪些卷，暂存的局部记录不出现在样本查询、批次对账或凭证里，期间照常收验其他完整班次。
+
+卷号相同但内容不同，或重组后与申报摘要不符，都会把该批标记为冲突/不符并拒绝入账；即使其余卷随后到齐也不会带入记录。核对无误的帧坐标按卷凭证推导，可从 `inspect LEDGER coordinates LOT` 逐段回查对应卷和卷内偏移，帧跨越卷边界时列出各段。账本与暂存卷均以流式读写，重组近 8 MiB 的导出时峰值常驻内存保持在 128 MiB 以内。
 
 用 `handoff LEDGER MANIFEST [PREVIOUS_REPORT]` 核对收货批次。清单指定 name、lots 和 includeReceipts。输出逐项列出暂缓原因或可移交摘要，可选附凭证。提供过往报告时列出仍可交接、新增和应撤下的条目。复核依据当前账本和凭证证据。

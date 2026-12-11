@@ -1,10 +1,10 @@
-import {crc32, FormatError, uint} from './bytes.js';
+import {hash as cryptoHash} from 'node:crypto';
+import {crc32, crc32Update, FormatError, uint} from './bytes.js';
 
 const SYNC = Buffer.from([0x47, 0x4c, 0x42, 0x31]);
 export const HEADER_BYTES = 18;
 export const TRAILER_BYTES = 4;
 export const MAX_PAYLOAD = 2048;
-const MAX_SLICE = 4096;
 
 export interface Envelope {
   offset: number;
@@ -39,6 +39,34 @@ export function frameBytes(frame: Omit<Envelope, 'offset'>): Buffer {
   frame.payload.copy(output, HEADER_BYTES);
   output.writeUInt32BE(crc32(output.subarray(4, -TRAILER_BYTES)), output.length - TRAILER_BYTES);
   return output;
+}
+
+// Digest scratch space is reused because duplicate detection hashes every
+// source frame; allocating a header and trailer per frame dominated the
+// transient memory of a dense export.
+const digestHeader = Buffer.alloc(HEADER_BYTES);
+const digestChecksum = Buffer.alloc(TRAILER_BYTES);
+const digestBase = Buffer.alloc(HEADER_BYTES + MAX_PAYLOAD + TRAILER_BYTES);
+
+/**
+ * SHA-256 of the canonical frame bytes.  This is the digest the ledger stores
+ * as evidence, so it must equal `sha256(frameBytes(frame))`.
+ */
+export function frameDigest(frame: Omit<Envelope, 'offset'>): string {
+  SYNC.copy(digestHeader);
+  digestHeader.writeUInt8(uint(frame.version, 'version', 255), 4);
+  digestHeader.writeUInt8(uint(frame.kind, 'kind', 255), 5);
+  digestHeader.writeUInt32BE(uint(frame.meter, 'meter'), 6);
+  digestHeader.writeUInt32BE(uint(frame.serial, 'serial'), 10);
+  digestHeader.writeUInt32BE(frame.payload.length, 14);
+  let crc = crc32Update(0xffff_ffff, digestHeader.subarray(4));
+  crc = crc32Update(crc, frame.payload);
+  digestChecksum.writeUInt32BE((crc ^ 0xffff_ffff) >>> 0);
+  // One contiguous copy is cheaper than three streaming hash updates a frame.
+  digestHeader.copy(digestBase);
+  frame.payload.copy(digestBase, HEADER_BYTES);
+  digestChecksum.copy(digestBase, HEADER_BYTES + frame.payload.length);
+  return cryptoHash('sha256', digestBase.subarray(0, HEADER_BYTES + frame.payload.length + TRAILER_BYTES), 'hex');
 }
 
 export class FrameReader {
@@ -116,13 +144,15 @@ export class FrameReader {
         this.reject('checksum');
         continue;
       }
+      // The payload can point into the current window: callers decode it
+      // synchronously before the next delivery is appended.
       this.next.push({frame: {
         offset: this.position,
         version: data.readUInt8(4),
         kind: data.readUInt8(5),
         meter: data.readUInt32BE(6),
         serial: data.readUInt32BE(10),
-        payload: Buffer.from(data.subarray(HEADER_BYTES, data.length - TRAILER_BYTES)),
+        payload: data.subarray(HEADER_BYTES, data.length - TRAILER_BYTES),
       }});
       this.consume(total);
     }
@@ -131,10 +161,14 @@ export class FrameReader {
 
   push(input: Uint8Array): FrameItem[] {
     if (this.closed) throw new FormatError('stream-closed', 'reader already finished');
-    for (let index = 0; index < input.length; index += MAX_SLICE) {
-      this.pending = Buffer.concat([this.pending, input.subarray(index, index + MAX_SLICE)]);
-      this.read(false);
-    }
+    // Append the whole delivery in one copy.  Slicing it into small pieces
+    // multiplied allocations without changing what the reader can parse.
+    // Callers hand over a fresh chunk each time; it is only read, so it can be
+    // used directly instead of copied into a private buffer first.
+    this.pending = this.pending.length
+      ? Buffer.concat([this.pending, input])
+      : Buffer.isBuffer(input) ? input : Buffer.from(input);
+    this.read(false);
     return this.drain();
   }
 

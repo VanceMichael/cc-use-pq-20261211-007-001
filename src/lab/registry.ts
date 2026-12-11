@@ -15,8 +15,13 @@ export interface SerialEntry {
   outcome: RecordedResult;
 }
 
-function serialKey(meter: number, serial: number): string {
-  return meter + ':' + serial;
+/**
+ * Meter numbers are 32-bit and serials are 32-bit, so one Number key holds
+ * both without allocating a string per frame.
+ */
+const SERIAL_SPAN = 0x1_0000_0000;
+function serialKey(meter: number, serial: number): number {
+  return meter * SERIAL_SPAN + serial;
 }
 
 export interface RegistrySummary {
@@ -31,7 +36,7 @@ export interface RegistrySummary {
 
 export class Registry {
   private readonly lots = new Map<string, Lot>();
-  private readonly serials = new Map<string, SerialEntry>();
+  private readonly serials = new Map<number, SerialEntry>();
 
   admit(record: InstrumentRecord): RegisterResult {
     const key = serialKey(record.meter, record.serial);

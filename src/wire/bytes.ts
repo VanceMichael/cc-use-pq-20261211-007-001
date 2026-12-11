@@ -36,6 +36,8 @@ export function note(value: string): string {
   return value;
 }
 
+const fatalUtf8 = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
+
 export class Reader {
   private cursor = 0;
   constructor(private readonly bytes: Buffer) {}
@@ -64,7 +66,7 @@ export class Reader {
   text(): string {
     const chunk = this.take(this.u8());
     try {
-      return new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(chunk);
+      return fatalUtf8.decode(chunk);
     } catch {
       throw new FormatError('utf8', 'text field is not valid UTF-8');
     }
@@ -126,10 +128,14 @@ const crcTable = Uint32Array.from({length: 256}, (_, byte) => {
   return state >>> 0;
 });
 
-export function crc32(data: Uint8Array): number {
-  let crc = 0xffff_ffff;
+export function crc32Update(state: number, data: Uint8Array): number {
+  let crc = state;
   for (const octet of data) {
     crc = (crc >>> 8) ^ crcTable[(crc ^ octet) & 255]!;
   }
-  return (crc ^ 0xffff_ffff) >>> 0;
+  return crc >>> 0;
+}
+
+export function crc32(data: Uint8Array): number {
+  return (crc32Update(0xffff_ffff, data) ^ 0xffff_ffff) >>> 0;
 }
